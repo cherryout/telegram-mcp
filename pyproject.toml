@@ -37,7 +37,7 @@ dependencies = [
 "Bug Tracker" = "https://github.com/chigwell/telegram-mcp/issues"
 
 [tool.setuptools]
-py-modules = ["main", "session_string_generator"]
+py-modules = ["main", "session_string_generator", "acl"]
 
 [project.scripts]
 telegram-mcp = "main:main"

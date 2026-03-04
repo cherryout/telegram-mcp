@@ -1,0 +1,17 @@
+{
+  "chats": {
+    "read": ["@channel_username", "-1001234567890"],
+    "deny_read": ["@secret_group"],
+    "write": ["@my_channel"],
+    "deny_write": ["-1001234567890"],
+    "deny_types": ["user"],
+    "search": ["@my_channel"]
+  },
+  "tools": {
+    "deny": ["delete_message", "ban_user"]
+  },
+  "history": {
+    "max_depth": "30d"
+  },
+  "mention_only": true
+}

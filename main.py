@@ -91,6 +91,7 @@ load_dotenv()
 TELEGRAM_API_ID = int(os.getenv("TELEGRAM_API_ID"))
 TELEGRAM_API_HASH = os.getenv("TELEGRAM_API_HASH")
 TELEGRAM_SESSION_NAME = os.getenv("TELEGRAM_SESSION_NAME")
+TELEGRAM_ACL_CONFIG = os.getenv("TELEGRAM_ACL_CONFIG")
 
 # Check if a string session exists in environment, otherwise use file-based session
 SESSION_STRING = os.getenv("TELEGRAM_SESSION_STRING")
@@ -374,6 +375,12 @@ def get_sender_name(message) -> str:
         return full_name if full_name else "Unknown"
     else:
         return "Unknown"
+
+
+def get_mention_marker(message) -> str:
+    if getattr(message, "mentioned", False) or getattr(message, "out", False):
+        return " | @you"
+    return ""
 
 
 def get_engagement_info(message) -> str:
@@ -711,9 +718,10 @@ async def get_messages(chat_id: Union[int, str], page: int = 1, page_size: int =
                 reply_info = f" | reply to {msg.reply_to.reply_to_msg_id}"
 
             engagement_info = get_engagement_info(msg)
+            mention = get_mention_marker(msg)
 
             lines.append(
-                f"ID: {msg.id} | {sender_name} | Date: {msg.date}{reply_info}{engagement_info} | Message: {msg.message}"
+                f"ID: {msg.id} | {sender_name} | Date: {msg.date}{reply_info}{engagement_info}{mention} | Message: {msg.message}"
             )
         return "\n".join(lines)
     except Exception as e:
@@ -1149,9 +1157,10 @@ async def list_messages(
                 reply_info = f" | reply to {msg.reply_to.reply_to_msg_id}"
 
             engagement_info = get_engagement_info(msg)
+            mention = get_mention_marker(msg)
 
             lines.append(
-                f"ID: {msg.id} | {sender_name} | Date: {msg.date}{reply_info}{engagement_info} | Message: {message_text}"
+                f"ID: {msg.id} | {sender_name} | Date: {msg.date}{reply_info}{engagement_info}{mention} | Message: {message_text}"
             )
 
         return "\n".join(lines)
@@ -3224,8 +3233,9 @@ async def search_messages(chat_id: Union[int, str], query: str, limit: int = 20)
             reply_info = ""
             if msg.reply_to and msg.reply_to.reply_to_msg_id:
                 reply_info = f" | reply to {msg.reply_to.reply_to_msg_id}"
+            mention = get_mention_marker(msg)
             lines.append(
-                f"ID: {msg.id} | {sender_name} | Date: {msg.date}{reply_info} | Message: {msg.message}"
+                f"ID: {msg.id} | {sender_name} | Date: {msg.date}{reply_info}{mention} | Message: {msg.message}"
             )
         return "\n".join(lines)
     except Exception as e:
@@ -3607,8 +3617,9 @@ async def get_history(chat_id: Union[int, str], limit: int = 100) -> str:
             reply_info = ""
             if msg.reply_to and msg.reply_to.reply_to_msg_id:
                 reply_info = f" | reply to {msg.reply_to.reply_to_msg_id}"
+            mention = get_mention_marker(msg)
             lines.append(
-                f"ID: {msg.id} | {sender_name} | Date: {msg.date}{reply_info} | Message: {msg.message}"
+                f"ID: {msg.id} | {sender_name} | Date: {msg.date}{reply_info}{mention} | Message: {msg.message}"
             )
         return "\n".join(lines)
     except Exception as e:
@@ -3710,8 +3721,9 @@ async def get_pinned_messages(chat_id: Union[int, str]) -> str:
             reply_info = ""
             if msg.reply_to and msg.reply_to.reply_to_msg_id:
                 reply_info = f" | reply to {msg.reply_to.reply_to_msg_id}"
+            mention = get_mention_marker(msg)
             lines.append(
-                f"ID: {msg.id} | {sender_name} | Date: {msg.date}{reply_info} | Message: {msg.message or '[Media/No text]'}"
+                f"ID: {msg.id} | {sender_name} | Date: {msg.date}{reply_info}{mention} | Message: {msg.message or '[Media/No text]'}"
             )
 
         return "\n".join(lines)
@@ -4614,8 +4626,15 @@ async def _main() -> None:
         print("Starting Telegram client...")
         await client.start()
 
+        if TELEGRAM_ACL_CONFIG:
+            from acl import EntityTypeCache, install_acl, load_policy
+
+            registered = set(mcp._tool_manager._tools.keys())
+            policy = await load_policy(TELEGRAM_ACL_CONFIG, client, registered)
+            if policy:
+                install_acl(mcp, policy, EntityTypeCache(client))
+
         print("Telegram client started. Running MCP server...")
-        # Use the asynchronous entrypoint instead of mcp.run()
         await mcp.run_stdio_async()
     except Exception as e:
         print(f"Error starting client: {e}", file=sys.stderr)
