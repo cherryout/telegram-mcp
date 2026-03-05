@@ -20,7 +20,8 @@
       "Bash(./update_telegram_config.sh:*)",
       "mcp__telegram__get_history",
       "mcp__telegram__list_folders",
-      "mcp__telegram__get_folder"
+      "mcp__telegram__get_folder",
+      "mcp__telegram__send_message"
     ]
   }
 }
