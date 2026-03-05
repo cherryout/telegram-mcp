@@ -19,6 +19,8 @@ from acl import (
     _extract_chat_ids,
     _filter_list_chats_result,
     _filter_mention_only,
+    _resolve_folder,
+    _resolve_names,
     _inject_history_depth,
     _make_acl_wrapper,
     _normalize_type_from_display,
@@ -649,6 +651,44 @@ class TestFilterMentionOnly:
         filtered = _filter_mention_only(result)
         assert "ID: 3" in filtered
 
+    def test_multiline_kept_message(self):
+        result = (
+            "ID: 1 | Alice | Date: 2024-01-01 | @you | Message: hello\n"
+            "second line of message\n"
+            "third line"
+        )
+        filtered = _filter_mention_only(result)
+        assert "ID: 1" in filtered
+        assert "second line" in filtered
+        assert "third line" in filtered
+
+    def test_multiline_skipped_message(self):
+        result = (
+            "ID: 1 | Bob | Date: 2024-01-01 | Message: hello\n"
+            "second line of message\n"
+            "third line"
+        )
+        filtered = _filter_mention_only(result)
+        assert "second line" not in filtered
+        assert "third line" not in filtered
+
+    def test_multiline_mixed(self):
+        result = (
+            "ID: 1 | Bob | Date: 2024-01-01 | Message: skip this\n"
+            "skip continuation\n"
+            "ID: 2 | Alice | Date: 2024-01-01 | @you | Message: keep this\n"
+            "keep continuation\n"
+            "ID: 3 | Eve | Date: 2024-01-01 | Message: skip too\n"
+            "skip this too"
+        )
+        filtered = _filter_mention_only(result)
+        assert "ID: 1" not in filtered
+        assert "skip continuation" not in filtered
+        assert "ID: 2" in filtered
+        assert "keep continuation" in filtered
+        assert "ID: 3" not in filtered
+        assert "skip this too" not in filtered
+
 
 # --- ACL wrapper with mention_only ---
 
@@ -766,3 +806,178 @@ class TestLoadPolicyMentionOnly:
         os.unlink(f.name)
         assert policy is not None
         assert policy.mention_only is False
+
+# --- Name resolution ---
+
+class TestResolveNames:
+    @pytest.mark.asyncio
+    async def test_resolves_chat_title(self):
+        dialog = MagicMock()
+        dialog.entity.title = "My Channel"
+        dialog.entity.first_name = None
+        dialog.entity.last_name = None
+        dialog.entity.id = 100
+
+        mock_client = MagicMock()
+        mock_client.iter_dialogs = MagicMock(return_value=AsyncIterator([dialog]))
+
+        result = await _resolve_names(["My Channel"], mock_client)
+        assert "100" in result
+
+    @pytest.mark.asyncio
+    async def test_resolves_user_full_name(self):
+        dialog = MagicMock()
+        dialog.entity.title = None
+        dialog.entity.first_name = "John"
+        dialog.entity.last_name = "Doe"
+        dialog.entity.id = 200
+
+        mock_client = MagicMock()
+        mock_client.iter_dialogs = MagicMock(return_value=AsyncIterator([dialog]))
+
+        result = await _resolve_names(["John Doe"], mock_client)
+        assert "200" in result
+
+    @pytest.mark.asyncio
+    async def test_case_insensitive(self):
+        dialog = MagicMock()
+        dialog.entity.title = "Chelsea FC"
+        dialog.entity.first_name = None
+        dialog.entity.last_name = None
+        dialog.entity.id = 300
+
+        mock_client = MagicMock()
+        mock_client.iter_dialogs = MagicMock(return_value=AsyncIterator([dialog]))
+
+        result = await _resolve_names(["chelsea fc"], mock_client)
+        assert "300" in result
+
+    @pytest.mark.asyncio
+    async def test_unresolved_name_skipped(self):
+        mock_client = MagicMock()
+        mock_client.iter_dialogs = MagicMock(return_value=AsyncIterator([]))
+
+        result = await _resolve_names(["Nonexistent Chat"], mock_client)
+        assert len(result) == 0
+
+    @pytest.mark.asyncio
+    async def test_load_policy_with_chat_name(self):
+        config = {"chats": {"deny_read": ["My Group"]}}
+
+        mock_entity = MagicMock()
+        mock_entity.id = 500
+        mock_client = AsyncMock()
+        mock_client.get_entity = AsyncMock(side_effect=Exception("not found"))
+
+        dialog = MagicMock()
+        dialog.entity.title = "My Group"
+        dialog.entity.first_name = None
+        dialog.entity.last_name = None
+        dialog.entity.id = 500
+
+        mock_client.iter_dialogs = MagicMock(return_value=AsyncIterator([dialog]))
+
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
+            json.dump(config, f)
+            f.flush()
+            policy = await load_policy(f.name, mock_client)
+
+        os.unlink(f.name)
+        assert policy is not None
+        assert "500" in policy.read_chats.deny
+
+
+class TestResolveFolder:
+    @pytest.mark.asyncio
+    async def test_resolves_folder_chats(self):
+        from telethon.tl.types import DialogFilter, InputPeerUser, InputPeerChannel, InputPeerChat
+
+        folder = MagicMock(spec=DialogFilter)
+        folder.__class__ = DialogFilter
+        folder.title = "Work"
+        folder.include_peers = [
+            InputPeerUser(user_id=100, access_hash=0),
+            InputPeerChannel(channel_id=200, access_hash=0),
+            InputPeerChat(chat_id=300),
+        ]
+
+        mock_result = MagicMock()
+        mock_result.filters = [folder]
+
+        mock_client = AsyncMock()
+        mock_client.return_value = mock_result
+
+        result = await _resolve_folder("Work", mock_client)
+        assert "100" in result
+        assert "200" in result
+        assert "300" in result
+
+    @pytest.mark.asyncio
+    async def test_folder_not_found(self):
+        from telethon.tl.types import DialogFilter
+
+        mock_result = MagicMock()
+        mock_result.filters = []
+
+        mock_client = AsyncMock()
+        mock_client.return_value = mock_result
+
+        result = await _resolve_folder("Nonexistent", mock_client)
+        assert len(result) == 0
+
+    @pytest.mark.asyncio
+    async def test_case_insensitive(self):
+        from telethon.tl.types import DialogFilter, InputPeerUser
+
+        folder = MagicMock(spec=DialogFilter)
+        folder.__class__ = DialogFilter
+        folder.title = "My Folder"
+        folder.include_peers = [InputPeerUser(user_id=100, access_hash=0)]
+
+        mock_result = MagicMock()
+        mock_result.filters = [folder]
+
+        mock_client = AsyncMock()
+        mock_client.return_value = mock_result
+
+        result = await _resolve_folder("my folder", mock_client)
+        assert "100" in result
+
+    @pytest.mark.asyncio
+    async def test_resolve_ids_with_folder_prefix(self):
+        from telethon.tl.types import DialogFilter, InputPeerUser
+
+        folder = MagicMock(spec=DialogFilter)
+        folder.__class__ = DialogFilter
+        folder.title = "Test"
+        folder.include_peers = [InputPeerUser(user_id=100, access_hash=0)]
+
+        mock_result = MagicMock()
+        mock_result.filters = [folder]
+
+        mock_client = AsyncMock()
+        mock_client.return_value = mock_result
+        mock_client.get_entity = AsyncMock(side_effect=Exception("not found"))
+
+        from acl import _resolve_ids
+        result = await _resolve_ids(["folder:Test", "999"], mock_client)
+        assert "100" in result
+        assert "999" in result
+
+
+
+class AsyncIterator:
+    def __init__(self, items):
+        self._items = items
+        self._index = 0
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if self._index >= len(self._items):
+            raise StopAsyncIteration
+        item = self._items[self._index]
+        self._index += 1
+        return item
+

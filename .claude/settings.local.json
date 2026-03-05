@@ -9,7 +9,18 @@
       "Bash(uv run:*)",
       "Bash(ls:*)",
       "Bash(grep:*)",
-      "Bash(uv pip:*)"
+      "Bash(uv pip:*)",
+      "Bash(uv tool:*)",
+      "Bash(TELEGRAM_API_ID=37964717 TELEGRAM_API_HASH=2ab7796e2e733e98128df97e85b85a35 TELEGRAM_SESSION_STRING=\"1BJWap1wBu68enb6g7HEm0R364q1DQ6bANK7NiYZasKxgtV6svFZpZBeksRm6L35jo6dcjb95uaq9qmtRvR8rPmfFo0l-dS57is2CpxRjpbLu0zrnf1W5zKFAjiNn89WB5d24qNv83Zz0DvbrkAnTfht62QMN807gwMmQedwTJMH0GowzwjDBddRWn3--4ioqqXVe3i6qQYEUzGgcZP4Uirf4AQef_KU5Xly4Ue_Nr_QQ8_Wx_FjjzdzN6MvRTts_5R9Kczw99i_R6dhmd1gwxz3d7vC2xr3_KSZVsXvTDnUnCqknVVzDz04zeruMAyfpnKSKY-ultvZdJRkh828i3Xmbnww1hYY=\" timeout 5 telegram-mcp:*)",
+      "Bash(TELEGRAM_API_ID=37964717 TELEGRAM_API_HASH=2ab7796e2e733e98128df97e85b85a35 TELEGRAM_SESSION_STRING=\"1BJWap1wBu68enb6g7HEm0R364q1DQ6bANK7NiYZasKxgtV6svFZpZBeksRm6L35jo6dcjb95uaq9qmtRvR8rPmfFo0l-dS57is2CpxRjpbLu0zrnf1W5zKFAjiNn89WB5d24qNv83Zz0DvbrkAnTfht62QMN807gwMmQedwTJMH0GowzwjDBddRWn3--4ioqqXVe3i6qQYEUzGgcZP4Uirf4AQef_KU5Xly4Ue_Nr_QQ8_Wx_FjjzdzN6MvRTts_5R9Kczw99i_R6dhmd1gwxz3d7vC2xr3_KSZVsXvTDnUnCqknVVzDz04zeruMAyfpnKSKY-ultvZdJRkh828i3Xmbnww1hYY=\" gtimeout 5:*)",
+      "mcp__telegram__get_me",
+      "mcp__telegram__list_chats",
+      "mcp__telegram__get_messages",
+      "Bash(chmod +x:*)",
+      "Bash(./update_telegram_config.sh:*)",
+      "mcp__telegram__get_history",
+      "mcp__telegram__list_folders",
+      "mcp__telegram__get_folder"
     ]
   }
 }

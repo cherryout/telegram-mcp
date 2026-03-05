@@ -84,6 +84,22 @@ class EntityTypeCache:
             if entity_type:
                 self._cache[key] = (entity_type, now)
             return entity_type
+        except ValueError:
+            try:
+                numeric = int(chat_id)
+            except (ValueError, TypeError):
+                numeric = None
+            if numeric is not None and numeric > 0:
+                try:
+                    entity = await self._client.get_entity(int(f"-100{numeric}"))
+                    entity_type = _get_entity_filter_type(entity)
+                    if entity_type:
+                        self._cache[key] = (entity_type, now)
+                    return entity_type
+                except Exception:
+                    pass
+            logger.warning("ACL: failed to resolve entity type for %s", chat_id)
+            return None
         except Exception:
             logger.warning("ACL: failed to resolve entity type for %s", chat_id)
             return None
@@ -117,7 +133,13 @@ def _check_rule(rule: Optional[ChatRule], chat_id: str) -> bool:
 
 async def _resolve_ids(refs: list[str], tg_client: Any) -> frozenset:
     resolved = set()
+    name_refs = []
     for ref in refs:
+        if ref.startswith("folder:"):
+            folder_name = ref[7:]
+            folder_ids = await _resolve_folder(folder_name, tg_client)
+            resolved.update(folder_ids)
+            continue
         try:
             numeric = int(ref)
             resolved.add(str(numeric))
@@ -126,8 +148,75 @@ async def _resolve_ids(refs: list[str], tg_client: Any) -> frozenset:
                 entity = await tg_client.get_entity(ref)
                 resolved.add(str(entity.id))
             except Exception:
-                logger.warning("ACL: could not resolve %r, skipping", ref)
+                name_refs.append(ref)
+
+    if name_refs:
+        resolved = resolved | await _resolve_names(name_refs, tg_client)
+
     return frozenset(resolved)
+
+
+async def _resolve_folder(folder_name: str, tg_client: Any) -> set:
+    from telethon.tl import functions
+    from telethon.tl.types import DialogFilter, InputPeerChannel, InputPeerChat, InputPeerUser
+
+    resolved = set()
+    try:
+        result = await tg_client(functions.messages.GetDialogFiltersRequest())
+        target = None
+        for f in result.filters if hasattr(result, "filters") else result:
+            if not isinstance(f, DialogFilter):
+                continue
+            title = f.title
+            if hasattr(title, "text"):
+                title = title.text
+            if str(title).lower() == folder_name.lower():
+                target = f
+                break
+
+        if not target:
+            logger.warning("ACL: folder %r not found", folder_name)
+            return resolved
+
+        for peer in getattr(target, "include_peers", []):
+            if isinstance(peer, InputPeerUser):
+                resolved.add(str(peer.user_id))
+            elif isinstance(peer, InputPeerChat):
+                resolved.add(str(peer.chat_id))
+            elif isinstance(peer, InputPeerChannel):
+                resolved.add(str(peer.channel_id))
+
+        logger.info("ACL: folder %r resolved to %d chats", folder_name, len(resolved))
+    except Exception:
+        logger.warning("ACL: failed to resolve folder %r", folder_name)
+
+    return resolved
+
+
+async def _resolve_names(names: list[str], tg_client: Any) -> set:
+    resolved = set()
+    remaining = set(n.lower() for n in names)
+    try:
+        async for dialog in tg_client.iter_dialogs():
+            title = getattr(dialog.entity, "title", None) or ""
+            name_parts = [
+                getattr(dialog.entity, "first_name", None) or "",
+                getattr(dialog.entity, "last_name", None) or "",
+            ]
+            full_name = " ".join(p for p in name_parts if p).strip()
+            for candidate in (title, full_name):
+                if candidate and candidate.lower() in remaining:
+                    resolved.add(str(dialog.entity.id))
+                    remaining.discard(candidate.lower())
+            if not remaining:
+                break
+    except Exception:
+        logger.warning("ACL: failed to iterate dialogs for name resolution")
+
+    for name in remaining:
+        logger.warning("ACL: could not resolve chat name %r, skipping", name)
+
+    return resolved
 
 
 def _validate_config(config: dict, registered_tools: Optional[set] = None) -> list[str]:
@@ -251,12 +340,18 @@ def _filter_mention_only(result: str) -> str:
     if not result:
         return result
     filtered = []
+    keep_current = True
+    seen_message = False
     for line in result.split("\n"):
-        if not line.startswith("ID: "):
+        if line.startswith("ID: "):
+            seen_message = True
+            meta = line.split(" | Message: ", 1)[0] if " | Message: " in line else line
+            keep_current = " | @you" in meta
+            if keep_current:
+                filtered.append(line)
+        elif not seen_message:
             filtered.append(line)
-            continue
-        meta = line.split(" | Message: ", 1)[0] if " | Message: " in line else line
-        if " | @you" in meta:
+        elif keep_current:
             filtered.append(line)
     return "\n".join(filtered) if filtered else "No messages matching mention filter."
 
