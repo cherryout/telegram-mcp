@@ -53,7 +53,19 @@
       "mcp__telegram__list_folders",
       "mcp__telegram__get_folder",
       "Bash(chmod +x:*)",
-      "Bash(./update_telegram_config.sh:*)"
+      "Bash(./update_telegram_config.sh:*)",
+      "Read(//tmp/**)",
+      "Read(//Users/alexdenisenko/**)",
+      "Bash(git add:*)",
+      "Bash(git commit:*)",
+      "Bash(pip3 list:*)",
+      "Bash(.venv/bin/python -m pytest test_acl.py -x -q)",
+      "Bash(.venv/bin/pip show:*)",
+      "Bash(pip3 show:*)",
+      "Bash(find /Users/alexdenisenko/.local/share/uv/tools/telegram-mcp -path */telegram* -name *.py)",
+      "Bash(find /Users/alexdenisenko/.local/share/uv/tools/telegram-mcp -name *.egg-link -o -name *.pth)",
+      "Bash(xargs cat:*)",
+      "Bash(cat /Users/alexdenisenko/.local/share/uv/tools/telegram-mcp/lib/python3.11/site-packages/__editable__.telegram_mcp-*.pth)"
     ],
     "ask": [
       "mcp__telegram__send_message",
