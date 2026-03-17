@@ -19,6 +19,7 @@ from acl import (
     _extract_chat_ids,
     _filter_list_chats_result,
     _filter_mention_only,
+    _resolve_chat_id,
     _resolve_folder,
     _resolve_names,
     _inject_history_depth,
@@ -964,6 +965,134 @@ class TestResolveFolder:
         assert "100" in result
         assert "999" in result
 
+
+
+class TestResolveChatId:
+    @pytest.mark.asyncio
+    async def test_numeric_id_returns_as_is(self):
+        cache = MagicMock(spec=EntityTypeCache)
+        result = await _resolve_chat_id("123", cache)
+        assert result == "123"
+
+    @pytest.mark.asyncio
+    async def test_negative_numeric_id_returns_as_is(self):
+        cache = MagicMock(spec=EntityTypeCache)
+        result = await _resolve_chat_id("-100123", cache)
+        assert result == "-100123"
+
+    @pytest.mark.asyncio
+    async def test_username_resolved_to_id(self):
+        mock_entity = MagicMock()
+        mock_entity.id = 42
+        cache = MagicMock(spec=EntityTypeCache)
+        cache._client = AsyncMock()
+        cache._client.get_entity = AsyncMock(return_value=mock_entity)
+
+        result = await _resolve_chat_id("@someuser", cache)
+        assert result == "42"
+
+    @pytest.mark.asyncio
+    async def test_username_resolution_failure_returns_original(self):
+        cache = MagicMock(spec=EntityTypeCache)
+        cache._client = AsyncMock()
+        cache._client.get_entity = AsyncMock(side_effect=Exception("not found"))
+
+        result = await _resolve_chat_id("@unknown", cache)
+        assert result == "@unknown"
+
+
+class TestACLWrapperUsernameResolution:
+    def _make_policy(self, **overrides):
+        defaults = {
+            "read_chats": None,
+            "write_chats": None,
+            "search_chats": None,
+            "deny_types": frozenset(),
+            "denied_tools": frozenset(),
+            "max_history_depth": None,
+            "mention_only": False,
+        }
+        defaults.update(overrides)
+        return Policy(**defaults)
+
+    def _make_tool_obj(self, read_only=True):
+        tool = MagicMock()
+        annotations = MagicMock()
+        annotations.readOnlyHint = read_only
+        tool.annotations = annotations
+        return tool
+
+    @pytest.mark.asyncio
+    async def test_username_chat_id_resolved_for_read(self):
+        policy = self._make_policy(
+            read_chats=ChatRule(allow=frozenset({"42"}), deny=frozenset())
+        )
+        original = AsyncMock(return_value="messages")
+        tool_obj = self._make_tool_obj(read_only=True)
+
+        mock_entity = MagicMock()
+        mock_entity.id = 42
+        cache = MagicMock(spec=EntityTypeCache)
+        cache._client = AsyncMock()
+        cache._client.get_entity = AsyncMock(return_value=mock_entity)
+
+        wrapper = _make_acl_wrapper(original, "get_chat", tool_obj, policy, cache)
+        result = await wrapper(chat_id="@someuser")
+        assert result == "messages"
+
+    @pytest.mark.asyncio
+    async def test_username_chat_id_denied_when_not_in_allow(self):
+        policy = self._make_policy(
+            read_chats=ChatRule(allow=frozenset({"999"}), deny=frozenset())
+        )
+        original = AsyncMock(return_value="messages")
+        tool_obj = self._make_tool_obj(read_only=True)
+
+        mock_entity = MagicMock()
+        mock_entity.id = 42
+        cache = MagicMock(spec=EntityTypeCache)
+        cache._client = AsyncMock()
+        cache._client.get_entity = AsyncMock(return_value=mock_entity)
+
+        wrapper = _make_acl_wrapper(original, "get_chat", tool_obj, policy, cache)
+        result = await wrapper(chat_id="@someuser")
+        assert "Access denied" in result
+
+    @pytest.mark.asyncio
+    async def test_username_resolved_for_search(self):
+        policy = self._make_policy(
+            search_chats=ChatRule(allow=frozenset({"42"}), deny=frozenset())
+        )
+        original = AsyncMock(return_value="found")
+        tool_obj = self._make_tool_obj(read_only=True)
+
+        mock_entity = MagicMock()
+        mock_entity.id = 42
+        cache = MagicMock(spec=EntityTypeCache)
+        cache._client = AsyncMock()
+        cache._client.get_entity = AsyncMock(return_value=mock_entity)
+
+        wrapper = _make_acl_wrapper(original, "search_messages", tool_obj, policy, cache)
+        result = await wrapper(chat_id="@someuser", query="test")
+        assert result == "found"
+
+    @pytest.mark.asyncio
+    async def test_username_resolved_for_write(self):
+        policy = self._make_policy(
+            write_chats=ChatRule(allow=frozenset({"42"}), deny=frozenset())
+        )
+        original = AsyncMock(return_value="sent")
+        tool_obj = self._make_tool_obj(read_only=False)
+
+        mock_entity = MagicMock()
+        mock_entity.id = 42
+        cache = MagicMock(spec=EntityTypeCache)
+        cache._client = AsyncMock()
+        cache._client.get_entity = AsyncMock(return_value=mock_entity)
+
+        wrapper = _make_acl_wrapper(original, "send_message", tool_obj, policy, cache)
+        result = await wrapper(chat_id="@someuser")
+        assert result == "sent"
 
 
 class AsyncIterator:

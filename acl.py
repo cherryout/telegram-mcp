@@ -356,6 +356,20 @@ def _filter_mention_only(result: str) -> str:
     return "\n".join(filtered) if filtered else "No messages matching mention filter."
 
 
+async def _resolve_chat_id(chat_id: Any, entity_cache: EntityTypeCache) -> str:
+    cid = str(chat_id)
+    try:
+        int(cid)
+        return cid
+    except (ValueError, TypeError):
+        pass
+    try:
+        entity = await entity_cache._client.get_entity(chat_id)
+        return str(entity.id)
+    except Exception:
+        return cid
+
+
 def _make_acl_wrapper(
     original_fn: Callable,
     tool_name: str,
@@ -380,7 +394,8 @@ def _make_acl_wrapper(
             chat_ids = _extract_chat_ids(tool_name, kwargs)
             rule = policy.search_chats or policy.read_chats
             for cid in chat_ids:
-                if not _check_rule(rule, cid):
+                resolved_cid = await _resolve_chat_id(cid, entity_cache)
+                if not _check_rule(rule, resolved_cid):
                     return f"Access denied: chat {cid} is not allowed for search."
             result = await original_fn(**kwargs)
             if policy.mention_only and tool_name in MENTION_FILTER_TOOLS:
@@ -393,11 +408,12 @@ def _make_acl_wrapper(
 
         rule = policy.read_chats if is_read else policy.write_chats
         for cid in chat_ids:
+            resolved_cid = await _resolve_chat_id(cid, entity_cache)
             if policy.deny_types:
                 entity_type = await entity_cache.get_type(cid)
                 if entity_type and entity_type in policy.deny_types:
                     return f"Access denied: entity type '{entity_type}' is blocked by ACL policy."
-            if not _check_rule(rule, cid):
+            if not _check_rule(rule, resolved_cid):
                 action = "read" if is_read else "write"
                 return f"Access denied: chat {cid} is not allowed for {action}."
 
