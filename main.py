@@ -98,12 +98,39 @@ SESSION_STRING = os.getenv("TELEGRAM_SESSION_STRING")
 
 mcp = FastMCP("telegram")
 
+def _mtproto_proxy():
+    """Route MTProto through the egress proxy when there is no direct route out.
+
+    An isolated (containerised) session sits on an internal network: no DNS, no route,
+    and the only way out is an http proxy. MTProto is raw tcp, so it does not use
+    HTTPS_PROXY on its own — Telethon has to be told explicitly. Without this the client
+    hangs on "Connecting to…" and the whole server exits, which the session sees as the
+    telegram tools simply being absent.
+
+    Returns None off-container, so the host path is unchanged.
+    """
+    import os
+    from urllib.parse import urlparse
+
+    raw = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy") or ""
+    if not raw:
+        return None
+    u = urlparse(raw)
+    if not u.hostname:
+        return None
+    return ("http", u.hostname, u.port or 3128)
+
+
+_PROXY = _mtproto_proxy()
+
 if SESSION_STRING:
     # Use the string session if available
-    client = TelegramClient(StringSession(SESSION_STRING), TELEGRAM_API_ID, TELEGRAM_API_HASH)
+    client = TelegramClient(StringSession(SESSION_STRING), TELEGRAM_API_ID,
+                            TELEGRAM_API_HASH, proxy=_PROXY)
 else:
     # Use file-based session
-    client = TelegramClient(TELEGRAM_SESSION_NAME, TELEGRAM_API_ID, TELEGRAM_API_HASH)
+    client = TelegramClient(TELEGRAM_SESSION_NAME, TELEGRAM_API_ID,
+                            TELEGRAM_API_HASH, proxy=_PROXY)
 
 # Setup robust logging with both file and console output
 logger = logging.getLogger("telegram_mcp")
