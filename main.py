@@ -98,6 +98,92 @@ SESSION_STRING = os.getenv("TELEGRAM_SESSION_STRING")
 
 mcp = FastMCP("telegram")
 
+# --- Connection liveness -----------------------------------------------------
+# Telethon's is_connected() answers True on a DEAD socket: when a NAT or firewall
+# silently drops the idle MTProto connection nothing arrives to say so, and the
+# next request waits forever. Measured on the event-broker's copy of this server:
+# the process sat 26 hours in ep_poll at zero CPU, every call timing out on the
+# caller's side, with no network event in the journal at the moment it died.
+# So before each tool runs, a cheap request with a short deadline proves the
+# link is alive, and a failure forces a real disconnect + reconnect. Verified
+# at most every _CONN_VERIFY_INTERVAL seconds so 92 tools do not add a round
+# trip each.
+_CONN_VERIFY_INTERVAL = 30.0
+_CONN_PROBE_TIMEOUT = 5.0
+_last_conn_verified = 0.0
+
+
+async def _force_reconnect() -> None:
+    log = logging.getLogger("telegram_mcp")
+    log.warning("telegram link dead; forcing reconnect")
+    try:
+        await client.disconnect()
+    except Exception:
+        pass
+    await client.connect()
+    if not await client.is_user_authorized():
+        await client.start()
+    global _last_conn_verified
+    _last_conn_verified = time.time()
+    log.warning("reconnect done")
+
+
+async def ensure_connected() -> None:
+    global _last_conn_verified
+    if not client.is_connected():
+        await _force_reconnect()
+        return
+    now = time.time()
+    if now - _last_conn_verified < _CONN_VERIFY_INTERVAL:
+        return
+    try:
+        await asyncio.wait_for(client(functions.help.GetNearestDcRequest()),
+                               timeout=_CONN_PROBE_TIMEOUT)
+        _last_conn_verified = now
+    except Exception:
+        await _force_reconnect()
+
+
+def _enable_tcp_keepalive() -> None:
+    """Make the KERNEL notice a dead MTProto socket. Without keepalive a NAT drop
+    of the idle connection is invisible: no FIN, no RST, the socket just never
+    speaks again — which is exactly the silent 26-hour hang measured on the
+    broker. With it, ~2 minutes of missed probes turns into a socket error that
+    Telethon's auto_reconnect can act on, before any tool ever hits it."""
+    import socket
+    try:
+        sock = client._sender._connection._reader._transport.get_extra_info("socket")
+        if sock is None:
+            return
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, 60)
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, 20)
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT, 3)
+    except Exception as e:  # noqa: BLE001 - best effort; the probe above still covers it
+        logging.getLogger("telegram_mcp").warning("tcp keepalive not set: %s", e)
+
+
+def _tool_with_liveness(*dargs, **dkwargs):
+    """mcp.tool, with ensure_connected run before the tool body. Wrapping the
+    registrar rather than each of the 92 tools means none can be missed."""
+    register = _mcp_tool_original(*dargs, **dkwargs)
+
+    def decorator(fn):
+        import functools
+
+        @functools.wraps(fn)
+        async def guarded(*args, **kwargs):
+            await ensure_connected()
+            return await fn(*args, **kwargs)
+
+        return register(guarded)
+
+    return decorator
+
+
+_mcp_tool_original = mcp.tool
+mcp.tool = _tool_with_liveness
+
 def _mtproto_proxy():
     """Route MTProto through the egress proxy when there is no direct route out.
 
@@ -4654,6 +4740,7 @@ async def _main() -> None:
         # Start the Telethon client non-interactively
         print("Starting Telegram client...")
         await client.start()
+        _enable_tcp_keepalive()
 
         if TELEGRAM_ACL_CONFIG:
             from acl import EntityTypeCache, install_acl, load_policy
