@@ -13,8 +13,10 @@ os.environ.setdefault("TELEGRAM_API_HASH", "dummy_hash")
 from acl import (
     ChatRule,
     EntityTypeCache,
+    LIST_CHAT_BROAD_LIMIT,
     MENTION_FILTER_TOOLS,
     Policy,
+    _broaden_list_chats_kwargs,
     _check_rule,
     _extract_chat_ids,
     _filter_list_chats_result,
@@ -26,6 +28,7 @@ from acl import (
     _make_acl_wrapper,
     _normalize_type_from_display,
     _parse_duration,
+    _trim_list_chats_result,
     _validate_config,
     install_acl,
     load_policy,
@@ -435,6 +438,130 @@ class TestFilterListChats:
         cache = MagicMock()
         filtered = _filter_list_chats_result(result, policy, cache)
         assert "No chats found" in filtered
+
+
+# --- Broaden / trim list_chats kwargs ---
+
+class TestBroadenListChatsKwargs:
+    def _allow_policy(self):
+        return Policy(
+            read_chats=ChatRule(allow=frozenset({"100"}), deny=frozenset()),
+            write_chats=None,
+            search_chats=None,
+            deny_types=frozenset(),
+            denied_tools=frozenset(),
+            max_history_depth=None,
+            mention_only=False,
+        )
+
+    def _no_rule_policy(self):
+        return Policy(
+            read_chats=None,
+            write_chats=None,
+            search_chats=None,
+            deny_types=frozenset(),
+            denied_tools=frozenset(),
+            max_history_depth=None,
+            mention_only=False,
+        )
+
+    def test_no_allow_set_keeps_kwargs(self):
+        kwargs = {"limit": 5}
+        out, spec = _broaden_list_chats_kwargs("list_chats", kwargs, self._no_rule_policy())
+        assert out == kwargs
+        assert spec is None
+
+    def test_list_chats_bumps_limit_and_records_spec(self):
+        kwargs = {"limit": 5}
+        out, spec = _broaden_list_chats_kwargs("list_chats", kwargs, self._allow_policy())
+        assert out["limit"] == LIST_CHAT_BROAD_LIMIT
+        assert spec == {"tool": "list_chats", "limit": 5}
+
+    def test_list_chats_user_limit_above_broad_kept(self):
+        kwargs = {"limit": LIST_CHAT_BROAD_LIMIT + 50}
+        out, spec = _broaden_list_chats_kwargs("list_chats", kwargs, self._allow_policy())
+        assert out["limit"] == LIST_CHAT_BROAD_LIMIT + 50
+        assert spec["limit"] == LIST_CHAT_BROAD_LIMIT + 50
+
+    def test_get_chats_bumps_page_size_and_records_spec(self):
+        kwargs = {"page": 2, "page_size": 5}
+        out, spec = _broaden_list_chats_kwargs("get_chats", kwargs, self._allow_policy())
+        assert out["page"] == 1
+        assert out["page_size"] == LIST_CHAT_BROAD_LIMIT
+        assert spec == {"tool": "get_chats", "page": 2, "page_size": 5}
+
+
+class TestTrimListChatsResult:
+    def test_no_chats_passthrough(self):
+        assert _trim_list_chats_result(
+            "No chats found matching the criteria.",
+            {"tool": "list_chats", "limit": 5},
+        ) == "No chats found matching the criteria."
+
+    def test_list_chats_trims_to_limit(self):
+        result = "\n".join(f"Chat ID: {i}, Title: T{i}, Type: User" for i in range(10))
+        trimmed = _trim_list_chats_result(result, {"tool": "list_chats", "limit": 3})
+        assert trimmed.count("Chat ID:") == 3
+        assert "Chat ID: 0" in trimmed
+        assert "Chat ID: 9" not in trimmed
+
+    def test_get_chats_pages(self):
+        result = "\n".join(f"Chat ID: {i}, Title: T{i}, Type: User" for i in range(25))
+        trimmed = _trim_list_chats_result(
+            result,
+            {"tool": "get_chats", "page": 2, "page_size": 10},
+        )
+        assert trimmed.count("Chat ID:") == 10
+        assert "Chat ID: 10" in trimmed
+        assert "Chat ID: 9" not in trimmed
+        assert "Chat ID: 20" not in trimmed
+
+    def test_get_chats_page_out_of_range(self):
+        result = "Chat ID: 1, Title: A, Type: User"
+        trimmed = _trim_list_chats_result(
+            result,
+            {"tool": "get_chats", "page": 5, "page_size": 10},
+        )
+        assert trimmed == "Page out of range."
+
+
+class TestListChatsWrapperIntegration:
+    @pytest.mark.asyncio
+    async def test_wrapper_broadens_and_trims(self):
+        policy = Policy(
+            read_chats=ChatRule(allow=frozenset({"100", "300"}), deny=frozenset()),
+            write_chats=None,
+            search_chats=None,
+            deny_types=frozenset(),
+            denied_tools=frozenset(),
+            max_history_depth=None,
+            mention_only=False,
+        )
+        captured_limits = []
+
+        async def fake_list_chats(**kwargs):
+            captured_limits.append(kwargs.get("limit"))
+            lines = [
+                "Chat ID: 999, Title: Other, Type: User",
+                "Chat ID: 888, Title: Other, Type: User",
+                "Chat ID: 100, Title: Allowed1, Type: User",
+                "Chat ID: 777, Title: Other, Type: User",
+                "Chat ID: 300, Title: Allowed2, Type: User",
+            ]
+            return "\n".join(lines[: kwargs.get("limit", 20)])
+
+        tool_obj = MagicMock()
+        tool_obj.annotations.readOnlyHint = True
+        wrapper = _make_acl_wrapper(
+            fake_list_chats, "list_chats", tool_obj, policy, MagicMock()
+        )
+
+        result = await wrapper(limit=2)
+        assert captured_limits == [LIST_CHAT_BROAD_LIMIT]
+        assert "Chat ID: 100" in result
+        assert "Chat ID: 300" in result
+        assert "Chat ID: 999" not in result
+        assert result.count("Chat ID:") == 2
 
 
 # --- Normalize type ---

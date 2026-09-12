@@ -18,6 +18,7 @@ DUAL_CHAT_TOOLS = {
     "forward_message": ("from_chat_id", "to_chat_id"),
 }
 LIST_CHAT_TOOLS = frozenset({"list_chats", "get_chats"})
+LIST_CHAT_BROAD_LIMIT = 1000
 SEARCH_TOOLS = frozenset({"search_messages"})
 HISTORY_TOOLS = frozenset({"get_history", "get_messages", "list_messages"})
 MENTION_FILTER_TOOLS = frozenset({
@@ -183,8 +184,10 @@ async def _resolve_folder(folder_name: str, tg_client: Any) -> set:
                 resolved.add(str(peer.user_id))
             elif isinstance(peer, InputPeerChat):
                 resolved.add(str(peer.chat_id))
+                resolved.add(str(-peer.chat_id))
             elif isinstance(peer, InputPeerChannel):
                 resolved.add(str(peer.channel_id))
+                resolved.add(f"-100{peer.channel_id}")
 
         logger.info("ACL: folder %r resolved to %d chats", folder_name, len(resolved))
     except Exception:
@@ -387,8 +390,12 @@ def _make_acl_wrapper(
             return await original_fn(**kwargs)
 
         if tool_name in LIST_CHAT_TOOLS:
-            result = await original_fn(**kwargs)
-            return _filter_list_chats_result(result, policy, entity_cache)
+            broadened_kwargs, trim_spec = _broaden_list_chats_kwargs(tool_name, kwargs, policy)
+            result = await original_fn(**broadened_kwargs)
+            result = _filter_list_chats_result(result, policy, entity_cache)
+            if trim_spec is not None:
+                result = _trim_list_chats_result(result, trim_spec)
+            return result
 
         if tool_name in SEARCH_TOOLS:
             chat_ids = _extract_chat_ids(tool_name, kwargs)
@@ -461,6 +468,53 @@ def _filter_list_chats_result(
         filtered.append(line)
 
     return "\n".join(filtered) if filtered else "No chats found matching the criteria."
+
+
+def _broaden_list_chats_kwargs(
+    tool_name: str,
+    kwargs: dict,
+    policy: Policy,
+) -> tuple[dict, Optional[dict]]:
+    """Bump fetch size so ACL-allowed chats reachable past the user's small limit are surfaced.
+
+    Returns (kwargs_for_original_fn, trim_spec_or_None). trim_spec carries the
+    user's original pagination so the post-ACL result can be cut back to size.
+    """
+    rule = policy.read_chats
+    if rule is None or not rule.allow:
+        return kwargs, None
+
+    broadened = dict(kwargs)
+    if tool_name == "list_chats":
+        user_limit = kwargs.get("limit", 20) or 20
+        broadened["limit"] = max(user_limit, LIST_CHAT_BROAD_LIMIT)
+        return broadened, {"tool": "list_chats", "limit": user_limit}
+
+    user_page = kwargs.get("page", 1) or 1
+    user_page_size = kwargs.get("page_size", 20) or 20
+    broadened["page"] = 1
+    broadened["page_size"] = max(user_page * user_page_size, LIST_CHAT_BROAD_LIMIT)
+    return broadened, {"tool": "get_chats", "page": user_page, "page_size": user_page_size}
+
+
+def _trim_list_chats_result(result: str, trim_spec: dict) -> str:
+    if not result or result.startswith("No chats found"):
+        return result
+
+    chat_lines = [line for line in result.split("\n") if line.startswith("Chat ID:")]
+
+    if trim_spec["tool"] == "list_chats":
+        chat_lines = chat_lines[: trim_spec["limit"]]
+    else:
+        start = (trim_spec["page"] - 1) * trim_spec["page_size"]
+        end = start + trim_spec["page_size"]
+        if start >= len(chat_lines):
+            return "Page out of range."
+        chat_lines = chat_lines[start:end]
+
+    if not chat_lines:
+        return "No chats found matching the criteria."
+    return "\n".join(chat_lines)
 
 
 def _normalize_type_from_display(display_type: str) -> str:
