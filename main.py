@@ -515,6 +515,71 @@ def get_engagement_info(message) -> str:
     return f" | {', '.join(engagement_parts)}" if engagement_parts else ""
 
 
+MEDIA_CLASS_PREFIX = "MessageMedia"
+
+
+def _is_forum_topic_root_link(reply_to) -> bool:
+    """A plain message in a forum topic points reply_to_msg_id at the topic root."""
+    return bool(getattr(reply_to, "forum_topic", False)) and reply_to.reply_to_top_id is None
+
+
+def get_forum_topic_id(message) -> Optional[int]:
+    reply_to = getattr(message, "reply_to", None)
+    if reply_to is None or getattr(reply_to, "reply_to_msg_id", None) is None:
+        return None
+    if reply_to.reply_to_top_id is not None:
+        return reply_to.reply_to_top_id
+    if _is_forum_topic_root_link(reply_to):
+        return reply_to.reply_to_msg_id
+    return None
+
+
+def get_same_chat_reply_id(message) -> Optional[int]:
+    reply_to = getattr(message, "reply_to", None)
+    reply_to_msg_id = getattr(reply_to, "reply_to_msg_id", None)
+    if reply_to_msg_id is None or reply_to.reply_to_peer_id is not None:
+        return None
+    if _is_forum_topic_root_link(reply_to):
+        return None
+    return reply_to_msg_id
+
+
+def _format_reply(message) -> str:
+    same_chat_reply_id = get_same_chat_reply_id(message)
+    if same_chat_reply_id is not None:
+        return f" | reply to {same_chat_reply_id}"
+    reply_to = getattr(message, "reply_to", None)
+    reply_to_msg_id = getattr(reply_to, "reply_to_msg_id", None)
+    reply_to_peer_id = getattr(reply_to, "reply_to_peer_id", None)
+    if reply_to_msg_id is not None and reply_to_peer_id is not None:
+        return f" | reply to {reply_to_msg_id} in chat {utils.get_peer_id(reply_to_peer_id)}"
+    return ""
+
+
+def get_media_kind(message) -> Optional[str]:
+    media = getattr(message, "media", None)
+    if media is None:
+        return None
+    return type(media).__name__.removeprefix(MEDIA_CLASS_PREFIX).lower()
+
+
+def get_message_meta(message) -> str:
+    """Reply, forum topic, sender id, media and direction segments of a message header line."""
+    segments = _format_reply(message)
+    topic_id = get_forum_topic_id(message)
+    if topic_id is not None:
+        segments += f" | topic {topic_id}"
+    sender_id = getattr(message, "sender_id", None)
+    if sender_id is not None:
+        segments += f" | sender_id: {sender_id}"
+    media_kind = get_media_kind(message)
+    if media_kind is not None:
+        segments += f" | media: {media_kind}"
+    if getattr(message, "out", False):
+        segments += " | outgoing"
+    return segments
+
+
 def _dedupe_paths(paths: List[Path]) -> List[Path]:
     seen: set[str] = set()
     result: List[Path] = []
@@ -828,15 +893,13 @@ async def get_messages(chat_id: Union[int, str], page: int = 1, page_size: int =
         lines = []
         for msg in messages:
             sender_name = get_sender_name(msg)
-            reply_info = ""
-            if msg.reply_to and msg.reply_to.reply_to_msg_id:
-                reply_info = f" | reply to {msg.reply_to.reply_to_msg_id}"
+            message_meta = get_message_meta(msg)
 
             engagement_info = get_engagement_info(msg)
             mention = get_mention_marker(msg)
 
             lines.append(
-                f"ID: {msg.id} | {sender_name} | Date: {msg.date}{reply_info}{engagement_info}{mention} | Message: {msg.message}"
+                f"ID: {msg.id} | {sender_name} | Date: {msg.date}{message_meta}{engagement_info}{mention} | Message: {msg.message}"
             )
         return "\n".join(lines)
     except Exception as e:
@@ -1267,15 +1330,13 @@ async def list_messages(
         for msg in messages:
             sender_name = get_sender_name(msg)
             message_text = msg.message or "[Media/No text]"
-            reply_info = ""
-            if msg.reply_to and msg.reply_to.reply_to_msg_id:
-                reply_info = f" | reply to {msg.reply_to.reply_to_msg_id}"
+            message_meta = get_message_meta(msg)
 
             engagement_info = get_engagement_info(msg)
             mention = get_mention_marker(msg)
 
             lines.append(
-                f"ID: {msg.id} | {sender_name} | Date: {msg.date}{reply_info}{engagement_info}{mention} | Message: {message_text}"
+                f"ID: {msg.id} | {sender_name} | Date: {msg.date}{message_meta}{engagement_info}{mention} | Message: {message_text}"
             )
 
         return "\n".join(lines)
@@ -1699,21 +1760,20 @@ async def get_message_context(
             highlight = " [THIS MESSAGE]" if msg.id == message_id else ""
 
             # Check if this message is a reply and get the replied message
-            reply_content = ""
-            if msg.reply_to and msg.reply_to.reply_to_msg_id:
+            reply_content = get_message_meta(msg)
+            same_chat_reply_id = get_same_chat_reply_id(msg)
+            if same_chat_reply_id is not None:
                 try:
-                    replied_msg = await client.get_messages(chat, ids=msg.reply_to.reply_to_msg_id)
+                    replied_msg = await client.get_messages(chat, ids=same_chat_reply_id)
                     if replied_msg:
                         replied_sender = "Unknown"
                         if replied_msg.sender:
                             replied_sender = getattr(
                                 replied_msg.sender, "first_name", ""
                             ) or getattr(replied_msg.sender, "title", "Unknown")
-                        reply_content = f" | reply to {msg.reply_to.reply_to_msg_id}\n  → Replied message: [{replied_sender}] {replied_msg.message or '[Media/No text]'}"
+                        reply_content += f"\n  → Replied message: [{replied_sender}] {replied_msg.message or '[Media/No text]'}"
                 except Exception:
-                    reply_content = (
-                        f" | reply to {msg.reply_to.reply_to_msg_id} (original message not found)"
-                    )
+                    reply_content += " (original message not found)"
 
             results.append(
                 f"ID: {msg.id} | {sender_name} | {msg.date}{highlight}{reply_content}\n{msg.message or '[Media/No text]'}\n"
@@ -3345,12 +3405,10 @@ async def search_messages(chat_id: Union[int, str], query: str, limit: int = 20)
         lines = []
         for msg in messages:
             sender_name = get_sender_name(msg)
-            reply_info = ""
-            if msg.reply_to and msg.reply_to.reply_to_msg_id:
-                reply_info = f" | reply to {msg.reply_to.reply_to_msg_id}"
+            message_meta = get_message_meta(msg)
             mention = get_mention_marker(msg)
             lines.append(
-                f"ID: {msg.id} | {sender_name} | Date: {msg.date}{reply_info}{mention} | Message: {msg.message}"
+                f"ID: {msg.id} | {sender_name} | Date: {msg.date}{message_meta}{mention} | Message: {msg.message}"
             )
         return "\n".join(lines)
     except Exception as e:
@@ -3729,12 +3787,10 @@ async def get_history(chat_id: Union[int, str], limit: int = 100) -> str:
         lines = []
         for msg in messages:
             sender_name = get_sender_name(msg)
-            reply_info = ""
-            if msg.reply_to and msg.reply_to.reply_to_msg_id:
-                reply_info = f" | reply to {msg.reply_to.reply_to_msg_id}"
+            message_meta = get_message_meta(msg)
             mention = get_mention_marker(msg)
             lines.append(
-                f"ID: {msg.id} | {sender_name} | Date: {msg.date}{reply_info}{mention} | Message: {msg.message}"
+                f"ID: {msg.id} | {sender_name} | Date: {msg.date}{message_meta}{mention} | Message: {msg.message}"
             )
         return "\n".join(lines)
     except Exception as e:
@@ -3833,12 +3889,10 @@ async def get_pinned_messages(chat_id: Union[int, str]) -> str:
         lines = []
         for msg in messages:
             sender_name = get_sender_name(msg)
-            reply_info = ""
-            if msg.reply_to and msg.reply_to.reply_to_msg_id:
-                reply_info = f" | reply to {msg.reply_to.reply_to_msg_id}"
+            message_meta = get_message_meta(msg)
             mention = get_mention_marker(msg)
             lines.append(
-                f"ID: {msg.id} | {sender_name} | Date: {msg.date}{reply_info}{mention} | Message: {msg.message or '[Media/No text]'}"
+                f"ID: {msg.id} | {sender_name} | Date: {msg.date}{message_meta}{mention} | Message: {msg.message or '[Media/No text]'}"
             )
 
         return "\n".join(lines)
