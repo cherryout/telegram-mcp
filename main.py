@@ -336,6 +336,10 @@ def log_and_format_error(
     return f"Error in {function_name} [{error_code}]: {error_type}"
 
 
+# Telethon's own names for the logged-in account (its Saved Messages chat); too short for the username rule.
+SELF_PEER_ALIASES = frozenset({"me", "self"})
+
+
 def validate_id(*param_names_to_validate):
     """
     Decorator to validate chat_id and user_id parameters, including lists of IDs.
@@ -373,7 +377,7 @@ def validate_id(*param_names_to_validate):
                                 )
                             return int_value, None
                         except ValueError:
-                            if re.match(r"^@?[a-zA-Z0-9_]{5,}$", value):
+                            if value in SELF_PEER_ALIASES or re.match(r"^@?[a-zA-Z0-9_]{5,}$", value):
                                 return value, None
                             else:
                                 return (

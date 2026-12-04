@@ -72,6 +72,22 @@ async def test_invalid_string_id():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("alias", ["me", "self"])
+async def test_the_self_alias_is_accepted_as_it_is(alias):
+    # telethon's get_entity resolves it to the logged-in account; it is shorter than any username
+    result, kwargs = await dummy_function(chat_id=alias)
+    assert result == "success"
+    assert kwargs["chat_id"] == alias
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ["m", "mee", "@me", "me "])
+async def test_only_the_bare_self_alias_skips_the_username_rule(value):
+    result = await dummy_function(chat_id=value)
+    assert f"Invalid chat_id: '{value}'" in result
+
+
+@pytest.mark.asyncio
 async def test_integer_out_of_range():
     result = await dummy_function(user_id=2**64)
     assert "Invalid user_id" in result
